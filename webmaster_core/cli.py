@@ -249,12 +249,40 @@ def _find_chrome_executable() -> str | None:
     return None
 
 
-def _open_dashboard_browser(url: str) -> str:
-    """Open the dashboard URL in Chrome if available, otherwise the default browser."""
+def _find_edge_executable() -> str | None:
+    """Locate Microsoft Edge on Windows if installed."""
+    in_path = shutil.which("msedge") or shutil.which("msedge.exe")
+    if in_path:
+        return in_path
+    if platform.system() == "Windows":
+        candidates = [
+            Path(os.environ.get("PROGRAMFILES(X86)", r"C:\Program Files (x86)")) / "Microsoft" / "Edge" / "Application" / "msedge.exe",
+            Path(os.environ.get("PROGRAMFILES", r"C:\Program Files")) / "Microsoft" / "Edge" / "Application" / "msedge.exe",
+            Path(os.environ.get("LOCALAPPDATA", "")) / "Microsoft" / "Edge" / "Application" / "msedge.exe",
+        ]
+        for c in candidates:
+            if c.exists():
+                return str(c)
+    return None
+
+
+def _open_dashboard_browser(url: str, app_mode: bool = True) -> str:
+    """Open the dashboard as a standalone tabless desktop window (Chrome/Edge --app) or browser tab."""
     chrome = _find_chrome_executable()
-    if chrome:
-        subprocess.Popen([chrome, url], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        return "Google Chrome"
+    edge = _find_edge_executable()
+    flags = [f"--app={url}", "--new-window", "--window-size=1440,900"] if app_mode else [url]
+    target_exe = chrome or edge
+    label = "Google Chrome" if chrome else "Microsoft Edge"
+    if target_exe:
+        creation_flags = subprocess.DETACHED_PROCESS | subprocess.CREATE_NEW_PROCESS_GROUP if platform.system() == "Windows" else 0
+        subprocess.Popen(
+            [target_exe, *flags],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            creationflags=creation_flags,
+        )
+        return f"{label} (Desktop App Window)" if app_mode else label
     webbrowser.open(url)
     return "default browser"
 
@@ -278,10 +306,11 @@ def _wait_for_health(url: str, timeout_seconds: float = 15.0) -> bool:
 @app.command("dashboard")
 def cmd_dashboard(
     port: int = typer.Option(4310, "--port", help="Dashboard/API port on 127.0.0.1."),
-    no_open: bool = typer.Option(False, "--no-open", help="Do not automatically open the browser."),
+    no_open: bool = typer.Option(False, "--no-open", help="Do not automatically open the desktop window."),
+    tabs: bool = typer.Option(False, "--tabs", help="Open in normal browser tabs instead of a standalone desktop window."),
     detach: bool = typer.Option(False, "--detach", help="Start the dashboard server in the background and return."),
 ) -> None:
-    """Start the WEBMASTER Node.js backend and open the web management dashboard in Chrome or default browser."""
+    """Start the WEBMASTER Node.js backend and open the dashboard directly on your desktop (no tabs)."""
     repo_root = get_repo_root()
     backend_dir = repo_root / "backend"
     frontend_dir = repo_root / "frontend"
@@ -327,7 +356,7 @@ def cmd_dashboard(
         if not restarted_stale:
             console.print(f"[green]WEBMASTER Dashboard is already running at[/green] [link={url}]{url}[/link]")
             if not no_open:
-                browser_name = _open_dashboard_browser(url)
+                browser_name = _open_dashboard_browser(url, app_mode=not tabs)
                 console.print(f"[cyan]Opened dashboard in {browser_name}.[/cyan]")
             return
         console.print("[cyan]Restarting older dashboard server with updated build...[/cyan]")
@@ -357,7 +386,7 @@ def cmd_dashboard(
         _fail("Timed out waiting for WEBMASTER Dashboard backend health check.")
 
     if not no_open:
-        browser_name = _open_dashboard_browser(url)
+        browser_name = _open_dashboard_browser(url, app_mode=not tabs)
         console.print(f"[green]Dashboard ready — opened in {browser_name}:[/green] [link={url}]{url}[/link]")
 
     if detach:
