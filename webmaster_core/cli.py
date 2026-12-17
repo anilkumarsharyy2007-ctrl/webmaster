@@ -308,11 +308,29 @@ def cmd_dashboard(
 
     url = f"http://127.0.0.1:{port}"
     if _wait_for_health(url, timeout_seconds=0.6):
-        console.print(f"[green]WEBMASTER Dashboard is already running at[/green] [link={url}]{url}[/link]")
-        if not no_open:
-            browser_name = _open_dashboard_browser(url)
-            console.print(f"[cyan]Opened dashboard in {browser_name}.[/cyan]")
-        return
+        # Restart only if the running backend process is an older build of dist/index.js
+        restarted_stale = False
+        try:
+            import psutil
+
+            dist_mtime = dist_entry.stat().st_mtime
+            for proc_item in psutil.process_iter(["pid", "name", "cmdline", "create_time"]):
+                cmdline = " ".join(proc_item.info.get("cmdline") or [])
+                if "node" in (proc_item.info.get("name") or "").lower() and str(dist_entry) in cmdline:
+                    if float(proc_item.info.get("create_time") or 0) < dist_mtime:
+                        proc_item.terminate()
+                        proc_item.wait(timeout=5)
+                        restarted_stale = True
+        except Exception:
+            restarted_stale = False
+
+        if not restarted_stale:
+            console.print(f"[green]WEBMASTER Dashboard is already running at[/green] [link={url}]{url}[/link]")
+            if not no_open:
+                browser_name = _open_dashboard_browser(url)
+                console.print(f"[cyan]Opened dashboard in {browser_name}.[/cyan]")
+            return
+        console.print("[cyan]Restarting older dashboard server with updated build...[/cyan]")
 
     console.print(f"[bold cyan]Starting WEBMASTER Dashboard at[/bold cyan] [link={url}]{url}[/link]")
     env = os.environ.copy()

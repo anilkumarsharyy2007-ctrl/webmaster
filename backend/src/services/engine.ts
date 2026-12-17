@@ -40,22 +40,22 @@ interface PendingWorkerRequest {
   timer: ReturnType<typeof setTimeout>;
 }
 
-class PythonBridgePool {
-  private child: ChildProcessWithoutNullStreams | null = null;
-  private workerKey = '';
-  private buffer = '';
-  private seq = 0;
-  private pending = new Map<string, PendingWorkerRequest>();
-  private queue: Array<() => void> = [];
-  private inFlight = false;
+interface WorkerSlot {
+  child: ChildProcessWithoutNullStreams;
+  key: string;
+  buffer: string;
+  busy: boolean;
+  pending: Map<string, PendingWorkerRequest>;
+}
 
-  private ensureWorker(pythonExe: string, repoRoot: string, webmasterHome: string): ChildProcessWithoutNullStreams {
+class PythonBridgePool {
+  private readonly maxWorkers = 3;
+  private slots: WorkerSlot[] = [];
+  private seq = 0;
+  private queue: Array<() => void> = [];
+
+  private spawnSlot(pythonExe: string, repoRoot: string, webmasterHome: string): WorkerSlot {
     const key = `${pythonExe}::${repoRoot}::${webmasterHome}`;
-    if (this.child && !this.child.killed && this.child.exitCode === null && this.workerKey === key) {
-      return this.child;
-    }
-    this.dispose();
-    this.workerKey = key;
     const child = spawn(pythonExe, ['-m', 'webmaster_core.bridge', '--server'], {
       cwd: repoRoot,
       shell: false,
@@ -68,15 +68,21 @@ class PythonBridgePool {
       },
     });
     child.unref();
-    this.child = child;
-    this.buffer = '';
+
+    const slot: WorkerSlot = {
+      child,
+      key,
+      buffer: '',
+      busy: false,
+      pending: new Map(),
+    };
 
     child.stdout.on('data', (chunk: Buffer) => {
-      this.buffer += chunk.toString('utf8');
+      slot.buffer += chunk.toString('utf8');
       let idx: number;
-      while ((idx = this.buffer.indexOf('\n')) !== -1) {
-        const line = this.buffer.slice(0, idx).trim();
-        this.buffer = this.buffer.slice(idx + 1);
+      while ((idx = slot.buffer.indexOf('\n')) !== -1) {
+        const line = slot.buffer.slice(0, idx).trim();
+        slot.buffer = slot.buffer.slice(idx + 1);
         if (!line) continue;
         try {
           const msg = JSON.parse(line) as {
@@ -85,10 +91,10 @@ class PythonBridgePool {
             payload?: { ok: boolean; data?: unknown; error?: string; status?: number };
           };
           if (msg.id && msg.type === 'result') {
-            const req = this.pending.get(msg.id);
+            const req = slot.pending.get(msg.id);
             if (req) {
               clearTimeout(req.timer);
-              this.pending.delete(msg.id);
+              slot.pending.delete(msg.id);
               const payload = msg.payload;
               if (!payload || !payload.ok) {
                 req.reject(new EngineError(payload?.error || 'Engine operation failed.', payload?.status || 400));
@@ -103,53 +109,72 @@ class PythonBridgePool {
       }
     });
 
-    const failAll = (reason: string) => {
-      for (const [id, req] of this.pending.entries()) {
+    const failSlot = (reason: string) => {
+      for (const [id, req] of slot.pending.entries()) {
         clearTimeout(req.timer);
         req.reject(new EngineError(reason, 500));
-        this.pending.delete(id);
+        slot.pending.delete(id);
       }
-      if (this.child === child) {
-        this.child = null;
-      }
+      this.slots = this.slots.filter((s) => s !== slot);
+      this.pump();
     };
 
-    child.on('error', (err) => failAll(`Failed to run Python worker: ${err.message}`));
-    child.on('close', (code) => failAll(`Python worker exited unexpectedly (code ${code}).`));
-    return child;
+    child.on('error', (err) => failSlot(`Failed to run Python worker: ${err.message}`));
+    child.on('close', (code) => failSlot(`Python worker exited unexpectedly (code ${code}).`));
+    this.slots.push(slot);
+    return slot;
+  }
+
+  private acquireSlot(pythonExe: string, repoRoot: string, webmasterHome: string): WorkerSlot | null {
+    const key = `${pythonExe}::${repoRoot}::${webmasterHome}`;
+    // Evict stale workers pointing at another WEBMASTER_HOME (e.g., across tests)
+    for (const s of [...this.slots]) {
+      if (s.key !== key && !s.busy) {
+        this.killSlot(s);
+      }
+    }
+    const idle = this.slots.find((s) => !s.busy && s.key === key && !s.child.killed && s.child.exitCode === null);
+    if (idle) return idle;
+    if (this.slots.length < this.maxWorkers) {
+      return this.spawnSlot(pythonExe, repoRoot, webmasterHome);
+    }
+    return null;
+  }
+
+  private killSlot(slot: WorkerSlot): void {
+    this.slots = this.slots.filter((s) => s !== slot);
+    if (!slot.child.killed) {
+      try {
+        slot.child.kill();
+      } catch {
+        // ignore
+      }
+    }
   }
 
   public request<T>(action: string, params: Record<string, unknown>, pythonExe: string, repoRoot: string, webmasterHome: string): Promise<T> {
     return new Promise<T>((resolve, reject) => {
-      const run = () => {
-        this.inFlight = true;
+      const tryRun = (): boolean => {
+        const slot = this.acquireSlot(pythonExe, repoRoot, webmasterHome);
+        if (!slot) return false;
+        slot.busy = true;
         const id = `req_${++this.seq}`;
-        let worker: ChildProcessWithoutNullStreams;
-        try {
-          worker = this.ensureWorker(pythonExe, repoRoot, webmasterHome);
-        } catch (err) {
-          this.inFlight = false;
-          this.pump();
-          reject(err instanceof Error ? err : new EngineError(String(err), 500));
-          return;
-        }
 
         const timer = setTimeout(() => {
-          this.pending.delete(id);
-          this.dispose();
-          this.inFlight = false;
+          slot.pending.delete(id);
+          this.killSlot(slot);
           this.pump();
           reject(new EngineError(`Operation '${action}' timed out after 25s.`, 504));
         }, 25000);
 
-        this.pending.set(id, {
+        slot.pending.set(id, {
           resolve: (val) => {
-            this.inFlight = false;
+            slot.busy = false;
             this.pump();
             resolve(val as T);
           },
           reject: (err) => {
-            this.inFlight = false;
+            slot.busy = false;
             this.pump();
             reject(err);
           },
@@ -157,41 +182,45 @@ class PythonBridgePool {
         });
 
         try {
-          worker.stdin.write(JSON.stringify({ id, action, params }) + '\n');
+          slot.child.stdin.write(JSON.stringify({ id, action, params }) + '\n');
         } catch (err) {
           clearTimeout(timer);
-          this.pending.delete(id);
-          this.dispose();
-          this.inFlight = false;
+          slot.pending.delete(id);
+          this.killSlot(slot);
           this.pump();
           reject(new EngineError(`Failed writing to Python worker: ${err instanceof Error ? err.message : String(err)}`, 500));
         }
+        return true;
       };
 
-      if (this.inFlight) {
-        this.queue.push(run);
-      } else {
-        run();
+      if (!tryRun()) {
+        this.queue.push(() => {
+          if (!tryRun()) {
+            // If all slots became busy again before pump ran, re-queue at front
+            this.queue.unshift(() => void tryRun());
+          }
+        });
       }
     });
   }
 
   private pump(): void {
-    const next = this.queue.shift();
-    if (next && !this.inFlight) {
-      next();
+    while (this.queue.length > 0) {
+      const next = this.queue[0];
+      if (this.slots.some((s) => !s.busy) || this.slots.length < this.maxWorkers) {
+        this.queue.shift();
+        next();
+      } else {
+        break;
+      }
     }
   }
 
   public dispose(): void {
-    if (this.child && !this.child.killed) {
-      try {
-        this.child.kill();
-      } catch {
-        // ignore
-      }
+    for (const s of [...this.slots]) {
+      this.killSlot(s);
     }
-    this.child = null;
+    this.slots = [];
   }
 }
 

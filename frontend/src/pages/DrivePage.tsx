@@ -142,6 +142,9 @@ export function DrivePage({
           targetGb: Number(allocGb) || 15,
         },
       });
+      if (res?.target_path) {
+        setAllocPath(res.target_path);
+      }
       onNotify('success', `Allocated ${res.target_gb} GB at ${res.target_path}`);
       await Promise.all([loadStatus(), loadFiles()]);
     } catch (err) {
@@ -457,9 +460,15 @@ export function DrivePage({
           <button
             disabled={busy}
             onClick={() => void handleAllocate()}
-            className="w-full py-2 rounded-xl text-xs font-semibold bg-gradient-to-r from-cyan-500 to-blue-600 text-white hover:brightness-110 disabled:opacity-40"
+            className="w-full py-2 rounded-xl text-xs font-semibold bg-gradient-to-r from-cyan-500 to-blue-600 text-white hover:brightness-110 disabled:opacity-40 flex items-center justify-center gap-2"
           >
-            Verify Space &amp; Set Quota
+            {busy ? (
+              <>
+                <Loader2 className="w-3.5 h-3.5 animate-spin" /> Verifying &amp; Setting...
+              </>
+            ) : (
+              'Verify Space & Set Quota'
+            )}
           </button>
         </GlassCard>
 

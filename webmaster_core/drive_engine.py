@@ -260,7 +260,12 @@ def allocate_drive_storage(
         raise ValueError("Minimum logical storage quota for WEBMASTER DRIVE is 15 GB.")
 
     cfg = load_drive_config(home_dir)
-    dest = assert_not_system_folder(target_path or cfg.primary_path)
+    raw_target = str(target_path).strip().strip('"').strip("'") if target_path is not None else ""
+    if raw_target and not any(sep in raw_target for sep in ("/", "\\", ":")) and raw_target not in {".", ".."}:
+        base_parent = Path(cfg.primary_path).expanduser().resolve().parent
+        dest = assert_not_system_folder(base_parent / raw_target)
+    else:
+        dest = assert_not_system_folder(raw_target or cfg.primary_path)
 
     if not is_drive_connected(str(dest)):
         return {
@@ -341,7 +346,7 @@ def allocate_drive_storage(
     }
 
 
-def _safe_walk_drive(root: Path) -> list[dict[str, Any]]:
+def _safe_walk_drive(root: Path, compute_hashes: bool = False) -> list[dict[str, Any]]:
     """Walk `root` skipping internal metadata folders, temp files, and symlinks."""
     items: list[dict[str, Any]] = []
     if not root.exists():
@@ -388,7 +393,7 @@ def _safe_walk_drive(root: Path) -> list[dict[str, Any]]:
                         "name": fname,
                         "is_dir": False,
                         "size_bytes": st.st_size,
-                        "sha256": sha256_file(full_f),
+                        "sha256": sha256_file(full_f) if compute_hashes else None,
                         "mtime_ns": st.st_mtime_ns,
                         "category": classify_category(fname),
                     }
@@ -404,7 +409,7 @@ def index_drive(home_dir: Path | None = None) -> dict[str, Any]:
     if not is_drive_connected(cfg.primary_path):
         return {"ok": False, "disconnected": True, "indexed": 0}
     root = _assert_primary_ready(cfg)
-    items = _safe_walk_drive(root)
+    items = _safe_walk_drive(root, compute_hashes=True)
     now = utc_now_iso()
 
     with get_drive_connection(home_dir) as conn:
@@ -798,7 +803,12 @@ def restore_drive_backup(
         raise RuntimeError("Backup archive integrity check failed (SHA-256 mismatch).")
 
     cfg = load_drive_config(home_dir)
-    dest = assert_not_system_folder(target_path or cfg.primary_path)
+    raw_target = str(target_path).strip().strip('"').strip("'") if target_path is not None else ""
+    if raw_target and not any(sep in raw_target for sep in ("/", "\\", ":")) and raw_target not in {".", ".."}:
+        base_parent = Path(cfg.primary_path).expanduser().resolve().parent
+        dest = assert_not_system_folder(base_parent / raw_target)
+    else:
+        dest = assert_not_system_folder(raw_target or cfg.primary_path)
     if dest.exists():
         has_user_files = any(
             p.name not in _INTERNAL_DRIVE_DIRS and p.name != "Desktop"
