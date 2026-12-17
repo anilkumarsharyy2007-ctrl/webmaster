@@ -441,7 +441,7 @@ export async function callCloudEngine<T = unknown>(
 
     case 'databases.list': {
       const dbs = await prisma.managedDatabase.findMany({ orderBy: { createdAt: 'desc' } });
-      return dbs.map((d) => ({
+      return dbs.map((d: any) => ({
         id: d.id,
         name: d.name,
         engine: d.engine,
@@ -625,7 +625,7 @@ export async function callCloudEngine<T = unknown>(
 
     case 'backups.list': {
       const rows = await prisma.backup.findMany({ orderBy: { createdAt: 'desc' } });
-      return rows.map((b) => ({
+      return rows.map((b: any) => ({
         id: b.id,
         project_id: b.projectId,
         database_id: b.databaseId,
@@ -691,7 +691,7 @@ export async function callCloudEngine<T = unknown>(
 
     case 'deployments.list': {
       const deps = await prisma.deployment.findMany({ orderBy: { createdAt: 'desc' } });
-      return deps.map((d) => ({
+      return deps.map((d: any) => ({
         id: d.id,
         project_id: d.projectId,
         adapter: d.adapter,
@@ -736,7 +736,7 @@ export async function callCloudEngine<T = unknown>(
       ]);
       const stSize = computeDirStats(paths.storageDir).size + computeDirStats(paths.driveDir).size;
       const dbs = await prisma.managedDatabase.findMany();
-      const dbBytes = dbs.reduce((acc, d) => acc + (d.sizeBytes || 0), 0);
+      const dbBytes = dbs.reduce((acc: number, d: any) => acc + (d.sizeBytes || 0), 0);
 
       return {
         timestamp: nowIso(),
@@ -793,7 +793,7 @@ export async function callCloudEngine<T = unknown>(
         orderBy: { createdAt: 'desc' },
         take: limit,
       });
-      return rows.map((r) => ({
+      return rows.map((r: any) => ({
         id: r.id,
         level: r.level,
         category: r.category,
@@ -807,7 +807,7 @@ export async function callCloudEngine<T = unknown>(
     case 'audit.list': {
       const limit = Number(params.limit || 50);
       const rows = await prisma.auditLog.findMany({ orderBy: { createdAt: 'desc' }, take: limit });
-      return rows.map((r) => ({
+      return rows.map((r: any) => ({
         id: r.id,
         actor: r.actor,
         action: r.action,

@@ -5,7 +5,7 @@
   "description": "WEBMASTER CLI Node.js + Express + Prisma API Backend",
   "scripts": {
     "dev": "tsx watch src/index.ts",
-    "build": "tsc && npx prisma generate",
+    "build": "npx prisma generate && tsc",
     "start": "node dist/index.js",
     "prisma:generate": "prisma generate",
     "prisma:deploy": "prisma migrate deploy",
