@@ -43,7 +43,14 @@ def list_subst_mappings() -> dict[str, str]:
     subst_exe = shutil.which("subst")
     if not subst_exe:
         return {}
-    proc = subprocess.run([subst_exe], capture_output=True, text=True, timeout=10, check=False)
+    proc = subprocess.run(
+        [subst_exe],
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        text=True,
+        timeout=3,
+        check=False,
+    )
     mappings: dict[str, str] = {}
     for line in (proc.stdout or "").splitlines():
         if "\\: => " in line:

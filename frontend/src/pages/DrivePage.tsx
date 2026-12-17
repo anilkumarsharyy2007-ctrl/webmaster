@@ -66,10 +66,14 @@ export function DrivePage({
   const [backups, setBackups] = useState<any[]>([]);
   const [operations, setOperations] = useState<any[]>([]);
 
+  const [loadingStatus, setLoadingStatus] = useState(true);
+  const [loadingFiles, setLoadingFiles] = useState(true);
+
   // Settings state
   const [cfgForm, setCfgForm] = useState<Record<string, any>>({});
 
   const loadStatus = useCallback(async () => {
+    setLoadingStatus(true);
     try {
       const st = await apiRequest('/drive/status');
       setStatus(st);
@@ -81,10 +85,13 @@ export function DrivePage({
       }
     } catch (err) {
       onNotify('error', err instanceof Error ? err.message : 'Failed to load WEBMASTER DRIVE status');
+    } finally {
+      setLoadingStatus(false);
     }
   }, [onNotify]);
 
   const loadFiles = useCallback(async () => {
+    setLoadingFiles(true);
     try {
       const qs = new URLSearchParams({
         path: relPath,
@@ -97,7 +104,9 @@ export function DrivePage({
       setFilesData(res);
       setSelected([]);
     } catch {
-      setFilesData(null);
+      // keep prior view non-blocking if transient refresh fails
+    } finally {
+      setLoadingFiles(false);
     }
   }, [relPath, search, category, sortBy, sortDir]);
 
@@ -120,10 +129,8 @@ export function DrivePage({
   }, [loadStatus, loadSecondaryData]);
 
   useEffect(() => {
-    if (status?.primary_connected) {
-      void loadFiles();
-    }
-  }, [status?.primary_connected, loadFiles]);
+    void loadFiles();
+  }, [loadFiles]);
 
   const handleAllocate = async (targetPathOverride?: string) => {
     setBusy(true);
@@ -333,7 +340,12 @@ export function DrivePage({
     <div className="space-y-6">
       <div className="flex flex-wrap items-center justify-between gap-4">
         <div>
-          <h2 className="text-2xl font-bold text-white">WEBMASTER DRIVE</h2>
+          <div className="flex items-center gap-2.5">
+            <h2 className="text-2xl font-bold text-white">WEBMASTER DRIVE</h2>
+            {(loadingStatus || loadingFiles) && (
+              <Loader2 className="w-4 h-4 animate-spin text-cyan-400" aria-label="Syncing drive view" />
+            )}
+          </div>
           <p className="text-sm text-slate-400">
             Virtual Drive (W:\), D:\WEBMASTER-DATA physical backend, 15GB logical quota, and Windows Desktop junction
           </p>

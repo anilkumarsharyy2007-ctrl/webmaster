@@ -121,7 +121,8 @@ def list_physical_drives(min_target_gb: float = 15.0) -> list[dict[str, Any]]:
             letter = chr(ord("A") + idx)
             root = f"{letter}:\\"
             dtype = ctypes.windll.kernel32.GetDriveTypeW(root)
-            if dtype in (0, 1, 5):
+            # Skip unknown (0), unmounted (1), network shares (4, can stall offline), and CD/DVD (5)
+            if dtype in (0, 1, 4, 5):
                 continue
             try:
                 usage = shutil.disk_usage(root)

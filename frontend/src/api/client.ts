@@ -21,6 +21,7 @@ export async function apiRequest<T = any>(
   options: {
     method?: string;
     body?: unknown;
+    timeoutMs?: number;
   } = {}
 ): Promise<T> {
   const method = (options.method || 'GET').toUpperCase();
@@ -32,12 +33,26 @@ export async function apiRequest<T = any>(
     headers['x-csrf-token'] = csrfToken;
   }
 
-  const res = await fetch(`/api${path}`, {
-    method,
-    credentials: 'include',
-    headers,
-    body: options.body !== undefined ? JSON.stringify(options.body) : undefined,
-  });
+  const controller = new AbortController();
+  const timeoutMs = options.timeoutMs ?? 20000;
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  let res: Response;
+  try {
+    res = await fetch(`/api${path}`, {
+      method,
+      credentials: 'include',
+      headers,
+      body: options.body !== undefined ? JSON.stringify(options.body) : undefined,
+      signal: controller.signal,
+    });
+  } catch (err) {
+    if (err instanceof Error && err.name === 'AbortError') {
+      throw new ApiError(`Request timed out after ${Math.round(timeoutMs / 1000)}s`, 504);
+    }
+    throw err;
+  } finally {
+    clearTimeout(timer);
+  }
 
   const payload = await res.json().catch(() => ({ ok: false, error: res.statusText }));
   if (!res.ok || payload.ok === false) {

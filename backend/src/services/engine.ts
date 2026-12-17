@@ -1,4 +1,4 @@
-import { spawn } from 'node:child_process';
+import { type ChildProcessWithoutNullStreams, spawn } from 'node:child_process';
 import { getBackendConfig } from '../config';
 import { callCloudEngine } from './cloudEngine';
 import { eventBus } from './events';
@@ -24,6 +24,180 @@ export function releaseLock(key: string): void {
   activeLocks.delete(key);
 }
 
+const STREAMING_ACTIONS = new Set([
+  'projects.install',
+  'projects.install_build',
+  'deployments.deploy',
+  'backups.create',
+  'backups.restore',
+  'drive.backup_create',
+  'drive.backup_restore',
+]);
+
+interface PendingWorkerRequest {
+  resolve: (value: unknown) => void;
+  reject: (err: Error) => void;
+  timer: ReturnType<typeof setTimeout>;
+}
+
+class PythonBridgePool {
+  private child: ChildProcessWithoutNullStreams | null = null;
+  private workerKey = '';
+  private buffer = '';
+  private seq = 0;
+  private pending = new Map<string, PendingWorkerRequest>();
+  private queue: Array<() => void> = [];
+  private inFlight = false;
+
+  private ensureWorker(pythonExe: string, repoRoot: string, webmasterHome: string): ChildProcessWithoutNullStreams {
+    const key = `${pythonExe}::${repoRoot}::${webmasterHome}`;
+    if (this.child && !this.child.killed && this.child.exitCode === null && this.workerKey === key) {
+      return this.child;
+    }
+    this.dispose();
+    this.workerKey = key;
+    const child = spawn(pythonExe, ['-m', 'webmaster_core.bridge', '--server'], {
+      cwd: repoRoot,
+      shell: false,
+      stdio: ['pipe', 'pipe', 'pipe'],
+      env: {
+        ...process.env,
+        WEBMASTER_HOME: webmasterHome,
+        PYTHONPATH: repoRoot,
+        PYTHONUNBUFFERED: '1',
+      },
+    });
+    child.unref();
+    this.child = child;
+    this.buffer = '';
+
+    child.stdout.on('data', (chunk: Buffer) => {
+      this.buffer += chunk.toString('utf8');
+      let idx: number;
+      while ((idx = this.buffer.indexOf('\n')) !== -1) {
+        const line = this.buffer.slice(0, idx).trim();
+        this.buffer = this.buffer.slice(idx + 1);
+        if (!line) continue;
+        try {
+          const msg = JSON.parse(line) as {
+            id?: string;
+            type?: string;
+            payload?: { ok: boolean; data?: unknown; error?: string; status?: number };
+          };
+          if (msg.id && msg.type === 'result') {
+            const req = this.pending.get(msg.id);
+            if (req) {
+              clearTimeout(req.timer);
+              this.pending.delete(msg.id);
+              const payload = msg.payload;
+              if (!payload || !payload.ok) {
+                req.reject(new EngineError(payload?.error || 'Engine operation failed.', payload?.status || 400));
+              } else {
+                req.resolve(payload.data);
+              }
+            }
+          }
+        } catch {
+          // ignore malformed line
+        }
+      }
+    });
+
+    const failAll = (reason: string) => {
+      for (const [id, req] of this.pending.entries()) {
+        clearTimeout(req.timer);
+        req.reject(new EngineError(reason, 500));
+        this.pending.delete(id);
+      }
+      if (this.child === child) {
+        this.child = null;
+      }
+    };
+
+    child.on('error', (err) => failAll(`Failed to run Python worker: ${err.message}`));
+    child.on('close', (code) => failAll(`Python worker exited unexpectedly (code ${code}).`));
+    return child;
+  }
+
+  public request<T>(action: string, params: Record<string, unknown>, pythonExe: string, repoRoot: string, webmasterHome: string): Promise<T> {
+    return new Promise<T>((resolve, reject) => {
+      const run = () => {
+        this.inFlight = true;
+        const id = `req_${++this.seq}`;
+        let worker: ChildProcessWithoutNullStreams;
+        try {
+          worker = this.ensureWorker(pythonExe, repoRoot, webmasterHome);
+        } catch (err) {
+          this.inFlight = false;
+          this.pump();
+          reject(err instanceof Error ? err : new EngineError(String(err), 500));
+          return;
+        }
+
+        const timer = setTimeout(() => {
+          this.pending.delete(id);
+          this.dispose();
+          this.inFlight = false;
+          this.pump();
+          reject(new EngineError(`Operation '${action}' timed out after 25s.`, 504));
+        }, 25000);
+
+        this.pending.set(id, {
+          resolve: (val) => {
+            this.inFlight = false;
+            this.pump();
+            resolve(val as T);
+          },
+          reject: (err) => {
+            this.inFlight = false;
+            this.pump();
+            reject(err);
+          },
+          timer,
+        });
+
+        try {
+          worker.stdin.write(JSON.stringify({ id, action, params }) + '\n');
+        } catch (err) {
+          clearTimeout(timer);
+          this.pending.delete(id);
+          this.dispose();
+          this.inFlight = false;
+          this.pump();
+          reject(new EngineError(`Failed writing to Python worker: ${err instanceof Error ? err.message : String(err)}`, 500));
+        }
+      };
+
+      if (this.inFlight) {
+        this.queue.push(run);
+      } else {
+        run();
+      }
+    });
+  }
+
+  private pump(): void {
+    const next = this.queue.shift();
+    if (next && !this.inFlight) {
+      next();
+    }
+  }
+
+  public dispose(): void {
+    if (this.child && !this.child.killed) {
+      try {
+        this.child.kill();
+      } catch {
+        // ignore
+      }
+    }
+    this.child = null;
+  }
+}
+
+const workerPool = new PythonBridgePool();
+process.once('exit', () => workerPool.dispose());
+
 export async function callEngine<T = unknown>(
   action: string,
   params: Record<string, unknown> = {},
@@ -32,7 +206,11 @@ export async function callEngine<T = unknown>(
   if (process.env.VERCEL) {
     return callCloudEngine<T>(action, params);
   }
+
   const cfg = getBackendConfig();
+  if (!STREAMING_ACTIONS.has(action)) {
+    return workerPool.request<T>(action, params, cfg.pythonExe, cfg.repoRoot, cfg.webmasterHome);
+  }
 
   return new Promise<T>((resolve, reject) => {
     const child = spawn(cfg.pythonExe, ['-m', 'webmaster_core.bridge', action], {

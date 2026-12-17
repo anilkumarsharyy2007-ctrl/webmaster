@@ -604,38 +604,61 @@ def _list_dirs(directory: Path) -> list[dict[str, Any]]:
     return items[:200]
 
 
+def _dispatch_payload(action: str, params: dict[str, Any]) -> tuple[int, dict[str, Any]]:
+    try:
+        data = _handle_action(action, params)
+        return 0, {"ok": True, "data": _serialize(data)}
+    except PermissionError as exc:
+        return 1, {"ok": False, "status": 403, "error": str(exc)}
+    except FileNotFoundError as exc:
+        return 1, {"ok": False, "status": 404, "error": str(exc)}
+    except FileExistsError as exc:
+        return 1, {"ok": False, "status": 409, "error": str(exc)}
+    except KeyError as exc:
+        return 1, {"ok": False, "status": 404, "error": str(exc)}
+    except QuotaExceededError as exc:
+        return 1, {"ok": False, "status": 400, "error": str(exc)}
+    except ValueError as exc:
+        return 1, {"ok": False, "status": 400, "error": str(exc)}
+    except Exception as exc:
+        return 1, {"ok": False, "status": 500, "error": str(exc)}
+
+
+def _run_server_loop() -> int:
+    """Persistent JSON-lines worker mode to eliminate per-request Python cold-start overhead."""
+    for raw_line in sys.stdin:
+        line = raw_line.strip()
+        if not line:
+            continue
+        req_id: Any = None
+        try:
+            req = json.loads(line)
+            req_id = req.get("id")
+            action = str(req.get("action") or "")
+            params = req.get("params") or {}
+            if not action:
+                payload: dict[str, Any] = {"ok": False, "status": 400, "error": "Missing bridge action."}
+            else:
+                _, payload = _dispatch_payload(action, params)
+        except Exception as exc:
+            payload = {"ok": False, "status": 400, "error": f"Invalid bridge request: {exc}"}
+        sys.stdout.write(json.dumps({"id": req_id, "type": "result", "payload": payload}, default=str) + "\n")
+        sys.stdout.flush()
+    return 0
+
+
 def main() -> int:
     if len(sys.argv) < 2:
         _emit("result", {"ok": False, "error": "Missing bridge action argument."})
         return 2
+    if sys.argv[1] == "--server":
+        return _run_server_loop()
     action = sys.argv[1]
     raw_input = sys.stdin.read().strip()
     params: dict[str, Any] = json.loads(raw_input) if raw_input else {}
-    try:
-        data = _handle_action(action, params)
-        _emit("result", {"ok": True, "data": _serialize(data)})
-        return 0
-    except PermissionError as exc:
-        _emit("result", {"ok": False, "status": 403, "error": str(exc)})
-        return 1
-    except FileNotFoundError as exc:
-        _emit("result", {"ok": False, "status": 404, "error": str(exc)})
-        return 1
-    except FileExistsError as exc:
-        _emit("result", {"ok": False, "status": 409, "error": str(exc)})
-        return 1
-    except KeyError as exc:
-        _emit("result", {"ok": False, "status": 404, "error": str(exc)})
-        return 1
-    except QuotaExceededError as exc:
-        _emit("result", {"ok": False, "status": 400, "error": str(exc)})
-        return 1
-    except ValueError as exc:
-        _emit("result", {"ok": False, "status": 400, "error": str(exc)})
-        return 1
-    except Exception as exc:
-        _emit("result", {"ok": False, "status": 500, "error": str(exc)})
-        return 1
+    code, payload = _dispatch_payload(action, params)
+    _emit("result", payload)
+    return code
 
 
 if __name__ == "__main__":

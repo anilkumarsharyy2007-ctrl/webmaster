@@ -849,27 +849,81 @@ export async function callCloudEngine<T = unknown>(
       const st = computeDirStats(paths.driveDir);
       const quotaBytes = 512 * 1024 * 1024;
       const disk = getDiskStats(paths.driveDir);
+      const cfgObj = {
+        primary_path: paths.driveDir,
+        desktop_sync_path: 'Unavailable on Vercel Linux serverless',
+        desktop_integration_enabled: false,
+        allocation_target_gb: 0.5,
+        allocated_verified: true,
+        virtual_drive_enabled: false,
+        virtual_drive_letter: 'W:',
+        allow_subst_fallback: false,
+        startup_enabled: false,
+        auto_backup: true,
+        warning_threshold_percent: 80,
+      };
+      const catTotals: Record<string, number> = {};
+      const fileItems: Array<{ name: string; relative_path: string; size_bytes: number; category: string; modified_at: string; mtime_ms: number }> = [];
+      const walkAnalytics = (cur: string) => {
+        for (const e of fs.readdirSync(cur, { withFileTypes: true })) {
+          if (e.name === '.wm_backups' || e.name === '.wm_staging') continue;
+          const full = path.join(cur, e.name);
+          if (e.isDirectory()) {
+            walkAnalytics(full);
+          } else if (e.isFile()) {
+            const fst = fs.statSync(full);
+            const cat = classifyExt(e.name);
+            catTotals[cat] = (catTotals[cat] || 0) + fst.size;
+            fileItems.push({
+              name: e.name,
+              relative_path: path.relative(paths.driveDir, full).replace(/\\/g, '/'),
+              size_bytes: fst.size,
+              category: cat,
+              modified_at: fst.mtime.toISOString(),
+              mtime_ms: fst.mtimeMs,
+            });
+          }
+        }
+      };
+      walkAnalytics(paths.driveDir);
       return {
+        config: cfgObj,
+        primary_connected: true,
+        secondary_connected: false,
+        external_connected: false,
+        allocation_verified: true,
+        allocation_target_bytes: quotaBytes,
+        total_capacity_bytes: quotaBytes,
+        effective_capacity_bytes: Math.min(quotaBytes, st.size + disk.free_bytes),
+        physical_disk_total_bytes: disk.total_bytes,
+        physical_disk_free_bytes: disk.free_bytes,
         primary_path: paths.driveDir,
         used_bytes: st.size,
         allocated_bytes: quotaBytes,
         available_bytes: Math.max(0, quotaBytes - st.size),
+        available_quota_bytes: Math.max(0, quotaBytes - st.size),
+        reserved_bytes: Math.max(0, quotaBytes - st.size),
         physical_free_bytes: disk.free_bytes,
         usage_percent: Number(((st.size / quotaBytes) * 100).toFixed(2)),
+        warning_level: 'normal',
         file_count: st.files,
         folder_count: st.folders,
         warnings: ['Running in Vercel /tmp Cloud Storage (ephemeral). Windows W:\\ and Desktop Junction require Windows.'],
         virtual_drive: { mounted: false, mode: 'cloud_folder', letter: 'W:', winfsp: { available: false, reason: 'Linux serverless host' } },
-        desktop: { state: 'disabled', enabled: false, mode: 'windows_junction', junction_path: 'Windows only', target_path: paths.driveDesktopDir },
-        largest_files: [],
-        recent_files: [],
-        categories: {},
+        desktop: { state: 'disabled', enabled: false, mode: 'windows_junction', junction_path: 'Windows only', target_path: paths.driveDesktopDir, shared_items_count: 0 },
+        largest_files: [...fileItems].sort((a, b) => b.size_bytes - a.size_bytes).slice(0, 10),
+        recent_files: [...fileItems].sort((a, b) => b.mtime_ms - a.mtime_ms).slice(0, 10),
+        categories: Object.entries(catTotals)
+          .sort((a, b) => b[1] - a[1])
+          .map(([name, bytes]) => ({ name, bytes })),
+        drives: [{ letter: '/tmp', root: '/tmp/', type: 'cloud_tmp', is_external: false, ...disk, meets_target: true }],
+        cloud_adapters: [],
       } as T;
     }
 
     case 'drive.drives': {
       const disk = getDiskStats(paths.driveDir);
-      return [{ drive: '/tmp', path: paths.driveDir, label: 'Vercel Serverless /tmp', ...disk, external: false }] as T;
+      return [{ letter: '/tmp', root: '/tmp/', type: 'cloud_tmp', is_external: false, ...disk, meets_target: true }] as T;
     }
 
     case 'drive.index':
@@ -881,21 +935,34 @@ export async function callCloudEngine<T = unknown>(
       const base = ensureSafeChild(paths.driveDir, curRel);
       fs.mkdirSync(base, { recursive: true });
       const q = String(params.search || '').toLowerCase();
+      const catFilter = String(params.category || 'all').toLowerCase();
+      const sortBy = String(params.sort_by || 'name');
+      const sortDir = String(params.sort_dir || 'asc') === 'desc' ? -1 : 1;
       const entries = fs
         .readdirSync(base, { withFileTypes: true })
         .filter((e) => !e.name.startsWith('.wm_') && (!q || e.name.toLowerCase().includes(q)))
         .map((e) => {
           const full = path.join(base, e.name);
           const st = fs.statSync(full);
+          const cat = e.isDirectory() ? 'folder' : classifyExt(e.name);
           return {
             name: e.name,
             relative_path: path.relative(paths.driveDir, full).replace(/\\/g, '/'),
             is_dir: e.isDirectory(),
-            category: e.isDirectory() ? 'folder' : classifyExt(e.name),
+            category: cat,
             size_bytes: e.isDirectory() ? 0 : st.size,
             modified_at: st.mtime.toISOString(),
+            _mtime: st.mtimeMs,
           };
-        });
+        })
+        .filter((e) => catFilter === 'all' || e.is_dir || e.category === catFilter)
+        .sort((a, b) => {
+          if (a.is_dir !== b.is_dir) return a.is_dir ? -1 : 1;
+          if (sortBy === 'size') return (a.size_bytes - b.size_bytes) * sortDir;
+          if (sortBy === 'date') return (a._mtime - b._mtime) * sortDir;
+          return a.name.localeCompare(b.name) * sortDir;
+        })
+        .map(({ _mtime, ...rest }) => rest);
       return { root: paths.driveDir, current_path: curRel, entries } as T;
     }
 

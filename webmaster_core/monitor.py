@@ -17,10 +17,18 @@ from webmaster_core.registry import list_projects
 from webmaster_core.storage_manager import get_storage_summary
 
 
+_CPU_PRIMED = False
+
+
 def get_system_metrics(home_dir: Path | None = None) -> dict[str, Any]:
     """Collect real OS CPU, memory, disk, process, database, and storage metrics."""
+    global _CPU_PRIMED
     cfg = load_config(home_dir)
-    cpu_percent = psutil.cpu_percent(interval=0.2)
+    if not _CPU_PRIMED:
+        cpu_percent = psutil.cpu_percent(interval=0.05)
+        _CPU_PRIMED = True
+    else:
+        cpu_percent = psutil.cpu_percent(interval=None)
     mem = psutil.virtual_memory()
     disk_target = Path(cfg.home_dir)
     if not disk_target.exists():

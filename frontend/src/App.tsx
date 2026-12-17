@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { AnimatePresence, motion } from 'framer-motion';
 import {
   Activity,
@@ -65,6 +65,7 @@ export function App() {
   const [selectedInstallProject, setSelectedInstallProject] = useState('');
   const [installLogs, setInstallLogs] = useState<string[]>([]);
   const [notices, setNotices] = useState<Notice[]>([]);
+  const refreshInFlight = useRef(false);
 
   const notify = useCallback((type: Notice['type'], message: string) => {
     const id = `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
@@ -75,6 +76,8 @@ export function App() {
   }, []);
 
   const refreshData = useCallback(async () => {
+    if (refreshInFlight.current) return;
+    refreshInFlight.current = true;
     try {
       const [projList, mon] = await Promise.all([
         apiRequest<ProjectRecord[]>('/projects'),
@@ -92,6 +95,8 @@ export function App() {
       ]);
     } catch {
       // ignore background poll failures if session expired
+    } finally {
+      refreshInFlight.current = false;
     }
   }, []);
 
@@ -115,7 +120,12 @@ export function App() {
   useEffect(() => {
     if (!user) return;
     void refreshData();
-    const timer = setInterval(() => void refreshData(), 5000);
+    const pollMs = cloudMode ? 12000 : 8000;
+    const timer = setInterval(() => {
+      if (typeof document === 'undefined' || !document.hidden) {
+        void refreshData();
+      }
+    }, pollMs);
     if (cloudMode) {
       return () => {
         clearInterval(timer);
