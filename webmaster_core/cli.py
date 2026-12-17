@@ -321,45 +321,82 @@ def cmd_dashboard(
         _fail("Node.js was not found in PATH. Install Node.js LTS to run the web dashboard.")
 
     npm_exe = shutil.which("npm.cmd" if platform.system() == "Windows" else "npm")
-    if not dist_entry.exists():
+    prisma_client_dir = backend_dir / "node_modules" / ".prisma" / "client"
+    if not dist_entry.exists() or not prisma_client_dir.exists():
         if not npm_exe or not (backend_dir / "package.json").exists():
-            _fail("Backend has not been built yet. Run `npm --prefix backend run build`.")
+            _fail("Backend has not been built yet. Run `npm --prefix backend install && npm --prefix backend run build`.")
+        if not (backend_dir / "node_modules").exists():
+            console.print("[cyan]Installing backend dependencies before starting dashboard...[/cyan]")
+            res_inst = subprocess.run([npm_exe, "install"], cwd=str(backend_dir), check=False)
+            if res_inst.returncode != 0:
+                _fail("Backend dependency installation (`npm install`) failed.")
         console.print("[cyan]Building backend before starting dashboard...[/cyan]")
         res = subprocess.run([npm_exe, "run", "build"], cwd=str(backend_dir), check=False)
         if res.returncode != 0:
             _fail("Backend build failed.")
 
     if not frontend_dist.exists() and (frontend_dir / "package.json").exists() and npm_exe:
+        if not (frontend_dir / "node_modules").exists():
+            console.print("[cyan]Installing frontend dependencies...[/cyan]")
+            res_fe_inst = subprocess.run([npm_exe, "install"], cwd=str(frontend_dir), check=False)
+            if res_fe_inst.returncode != 0:
+                _fail("Frontend dependency installation (`npm install`) failed.")
         console.print("[cyan]Building frontend dashboard...[/cyan]")
         res_fe = subprocess.run([npm_exe, "run", "build"], cwd=str(frontend_dir), check=False)
         if res_fe.returncode != 0:
             _fail("Frontend build failed.")
 
+    def _is_port_open(p: int) -> bool:
+        import socket
+
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+            s.settimeout(0.4)
+            return s.connect_ex(("127.0.0.1", p)) == 0
+
     url = f"http://127.0.0.1:{port}"
-    if _wait_for_health(url, timeout_seconds=0.6):
-        # Restart only if the running backend process is an older build of dist/index.js
+    if _is_port_open(port):
+        healthy = _wait_for_health(url, timeout_seconds=1.5)
         restarted_stale = False
         try:
+            import time as _time
             import psutil
 
             dist_mtime = dist_entry.stat().st_mtime
+            dist_norm = os.path.normcase(str(dist_entry.resolve()))
             for proc_item in psutil.process_iter(["pid", "name", "cmdline", "create_time"]):
                 cmdline = " ".join(proc_item.info.get("cmdline") or [])
-                if "node" in (proc_item.info.get("name") or "").lower() and str(dist_entry) in cmdline:
-                    if float(proc_item.info.get("create_time") or 0) < dist_mtime:
-                        proc_item.terminate()
-                        proc_item.wait(timeout=5)
-                        restarted_stale = True
+                cmd_lower = cmdline.lower()
+                is_wm_node = "node" in (proc_item.info.get("name") or "").lower() and (
+                    "backend\\dist\\index.js" in cmd_lower or "backend/dist/index.js" in cmd_lower
+                )
+                if not is_wm_node:
+                    continue
+                same_repo = dist_norm in os.path.normcase(cmdline)
+                is_stale = float(proc_item.info.get("create_time") or 0) < dist_mtime
+                if not healthy or not same_repo or is_stale:
+                    proc_item.terminate()
+                    try:
+                        proc_item.wait(timeout=4)
+                    except Exception:
+                        proc_item.kill()
+                    restarted_stale = True
+            if restarted_stale:
+                for _ in range(20):
+                    if not _is_port_open(port):
+                        break
+                    _time.sleep(0.15)
         except Exception:
             restarted_stale = False
 
-        if not restarted_stale:
+        if healthy and not restarted_stale:
             console.print(f"[green]WEBMASTER Dashboard is already running at[/green] [link={url}]{url}[/link]")
             if not no_open:
                 browser_name = _open_dashboard_browser(url, app_mode=not tabs)
                 console.print(f"[cyan]Opened dashboard in {browser_name}.[/cyan]")
             return
-        console.print("[cyan]Restarting older dashboard server with updated build...[/cyan]")
+        if _is_port_open(port):
+            _fail(f"Port {port} is already in use by another application. Try: wm dashboard --port {port + 1}")
+        console.print("[cyan]Restarting older or unhealthy dashboard server with updated build...[/cyan]")
 
     console.print(f"[bold cyan]Starting WEBMASTER Dashboard at[/bold cyan] [link={url}]{url}[/link]")
     env = os.environ.copy()
