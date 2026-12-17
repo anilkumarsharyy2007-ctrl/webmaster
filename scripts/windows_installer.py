@@ -188,6 +188,44 @@ def create_desktop_shortcut(repo_root: Path) -> tuple[bool, str]:
     return False, (proc.stderr or "Failed to create desktop shortcut").strip()
 
 
+def _stop_running_webmaster_services(repo_root: Path) -> None:
+    """Stop only running WEBMASTER backend/bridge processes so SQLite & Prisma DLLs are unlocked during install."""
+    if platform.system() != "Windows":
+        return
+    try:
+        import psutil
+
+        ppid = os.getppid() if hasattr(os, "getppid") else -1
+        for proc in psutil.process_iter(["pid", "name", "cmdline"]):
+            pid = proc.info.get("pid")
+            if pid in {os.getpid(), ppid}:
+                continue
+            name = (proc.info.get("name") or "").lower()
+            cmdline = " ".join(proc.info.get("cmdline") or []).lower()
+            is_wm_backend = "node" in name and ("backend\\dist\\index.js" in cmdline or "backend/dist/index.js" in cmdline or "backend\\src\\index.ts" in cmdline)
+            is_wm_bridge = "python" in name and "webmaster_core.bridge" in cmdline
+            is_wm_exe = name == "wm.exe" or ("wm" in name and "webmaster" in cmdline)
+            if is_wm_backend or is_wm_bridge or is_wm_exe:
+                try:
+                    proc.terminate()
+                    proc.wait(timeout=4)
+                except Exception:
+                    try:
+                        proc.kill()
+                    except Exception:
+                        pass
+    except Exception:
+        pass
+    # Fallback PowerShell cleanup for node/bridge locks if psutil is not yet installed
+    ps_cmd = (
+        "Get-CimInstance Win32_Process | Where-Object { "
+        "($_.Name -eq 'node.exe' -and ($_.CommandLine -like '*backend*dist*index.js*' -or $_.CommandLine -like '*backend*src*index.ts*')) -or "
+        "($_.Name -like 'python*.exe' -and $_.CommandLine -like '*webmaster_core.bridge*') "
+        "} | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }"
+    )
+    subprocess.run(["powershell", "-NoProfile", "-Command", ps_cmd], stdin=subprocess.DEVNULL, capture_output=True, timeout=10, check=False)
+
+
 def prompt_yes_no(question: str, auto_yes: bool) -> bool:
     if auto_yes:
         return True
@@ -263,6 +301,7 @@ def run_install(auto_yes: bool = False, create_shortcut: bool | None = None) -> 
         if pip_req.returncode != 0:
             print("[FAIL] Python requirements installation failed.")
             return 1
+        _stop_running_webmaster_services(REPO_ROOT)
         pip_editable = subprocess.run(
             [sys.executable, "-m", "pip", "install", "--no-build-isolation", "-e", str(REPO_ROOT)],
             cwd=str(REPO_ROOT),
@@ -285,6 +324,10 @@ def run_install(auto_yes: bool = False, create_shortcut: bool | None = None) -> 
     npx_exe = shutil.which("npx.cmd") or shutil.which("npx")
     if (backend_dir / "package.json").exists() and npm_exe:
         if prompt_yes_no("Install Node.js backend dependencies and run Prisma migrations?", auto_yes):
+            import time as _time
+
+            _stop_running_webmaster_services(REPO_ROOT)
+            _time.sleep(0.5)
             res_be = subprocess.run([npm_exe, "install"], cwd=str(backend_dir), check=False)
             if res_be.returncode != 0:
                 print("[FAIL] Backend npm install failed.")
@@ -313,16 +356,30 @@ def run_install(auto_yes: bool = False, create_shortcut: bool | None = None) -> 
                             check=False,
                         )
 
-                res_mig = subprocess.run(
-                    [npm_exe, "run", "prisma:deploy"],
-                    cwd=str(backend_dir),
-                    env=env,
-                    check=False,
-                )
-                if res_mig.returncode != 0:
+                res_mig = None
+                for attempt in range(3):
+                    res_mig = subprocess.run(
+                        [npm_exe, "run", "prisma:deploy"],
+                        cwd=str(backend_dir),
+                        env=env,
+                        check=False,
+                    )
+                    if res_mig.returncode == 0:
+                        break
+                    if attempt < 2:
+                        print(f"[WARN] SQLite busy during migration (attempt {attempt + 1}/3); releasing locks and retrying...")
+                        _stop_running_webmaster_services(REPO_ROOT)
+                        _time.sleep(1.5)
+                if not res_mig or res_mig.returncode != 0:
                     print("[FAIL] Prisma database migration failed.")
                     return 1
                 print("[OK] Prisma migrations applied.")
+
+            res_be_build = subprocess.run([npm_exe, "run", "build"], cwd=str(backend_dir), check=False)
+            if res_be_build.returncode != 0:
+                print("[FAIL] Backend build failed.")
+                return 1
+            print("[OK] Backend compiled & Prisma client generated.")
 
     # Ensure SQLite metadata DB tables exist even if backend migrations were skipped
     db_path = init_metadata_db()
