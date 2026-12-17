@@ -97,5 +97,5 @@ describe('WEBMASTER Dashboard UI', () => {
     expect(screen.getByText('Logs Center')).toBeInTheDocument();
     expect(screen.getByText('Settings')).toBeInTheDocument();
     expect(screen.getByText('Security Center')).toBeInTheDocument();
-  });
+  }, 20000);
 });

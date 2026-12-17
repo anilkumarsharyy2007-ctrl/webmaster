@@ -43,6 +43,7 @@ function validate<T extends z.ZodTypeAny>(schema: T, payload: unknown): z.infer<
 
 export function createApiRouter(): Router {
   const router = Router();
+  const isVercelCloud = Boolean(process.env.VERCEL);
   router.use(apiLimiter);
 
   // Ensure SQLite schema is initialized before auth/prisma queries
@@ -61,6 +62,19 @@ export function createApiRouter(): Router {
   router.get(
     '/health',
     asyncHandler(async (_req, res) => {
+      if (isVercelCloud) {
+        res.json({
+          ok: true,
+          service: 'webmaster-backend',
+          version: '1.0.0',
+          mode: 'vercel-cloud',
+          localEngineAvailable: false,
+          message:
+            'Hosted UI & health endpoint on Vercel. Local Windows drive, database, process, and CLI operations require running `wm dashboard` on Windows.',
+          timestamp: new Date().toISOString(),
+        });
+        return;
+      }
       await ensureDbReady();
       const prisma = getPrisma();
       await prisma.$queryRawUnsafe('SELECT 1');
@@ -77,6 +91,19 @@ export function createApiRouter(): Router {
   router.get(
     '/auth/status',
     asyncHandler(async (req, res) => {
+      if (isVercelCloud) {
+        res.json({
+          ok: true,
+          initialized: true,
+          authenticated: false,
+          cloudMode: true,
+          user: null,
+          csrfToken: null,
+          message:
+            'Cloud deployment hosts the web interface preview only. Run `wm dashboard` locally on Windows for local management.',
+        });
+        return;
+      }
       await ensureDbReady();
       const prisma = getPrisma();
       const userCount = await prisma.user.count();
@@ -91,6 +118,20 @@ export function createApiRouter(): Router {
       });
     })
   );
+
+  // Guard local-only engine endpoints when running inside Vercel serverless
+  router.use((_req, res, next) => {
+    if (isVercelCloud) {
+      res.status(503).json({
+        ok: false,
+        cloudMode: true,
+        error:
+          'Local Windows management engine is unavailable in Vercel serverless. Run `wm dashboard` on your Windows PC to manage projects, databases, and WEBMASTER DRIVE.',
+      });
+      return;
+    }
+    next();
+  });
 
   router.post(
     '/auth/setup',

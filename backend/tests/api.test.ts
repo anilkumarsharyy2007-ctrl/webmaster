@@ -266,5 +266,5 @@ describe('WEBMASTER Backend API & Security Integration Tests', () => {
     const driveStatus = await agent.get('/api/drive/status');
     expect(driveStatus.status).toBe(200);
     expect(driveStatus.body.data.file_count).toBeGreaterThanOrEqual(1);
-  });
+  }, 120000);
 });

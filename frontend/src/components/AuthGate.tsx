@@ -6,9 +6,11 @@ import type { AuthUser } from '../types';
 
 export function AuthGate({
   initialized,
+  cloudMode = false,
   onAuthenticated,
 }: {
   initialized: boolean;
+  cloudMode?: boolean;
   onAuthenticated: (user: AuthUser) => void;
 }) {
   const [username, setUsername] = useState('admin');
@@ -63,6 +65,12 @@ export function AuthGate({
           <ShieldCheck className="w-4 h-4 shrink-0" />
           <span>Bound to 127.0.0.1 with scrypt hashing &amp; CSRF protection</span>
         </div>
+
+        {cloudMode && (
+          <div className="mb-4 text-xs text-amber-200 bg-amber-500/10 border border-amber-500/30 rounded-xl px-3 py-2.5 leading-relaxed">
+            <strong>Vercel Cloud UI Preview:</strong> <code>/api/health</code> and the web interface are online. Local Windows websites, SQLite databases, processes, and <strong>WEBMASTER DRIVE</strong> run locally via <code>wm dashboard</code>.
+          </div>
+        )}
 
         {error && (
           <div className="mb-4 text-xs text-rose-300 bg-rose-500/10 border border-rose-500/30 rounded-xl px-3 py-2.5">

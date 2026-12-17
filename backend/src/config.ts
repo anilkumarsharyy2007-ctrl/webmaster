@@ -13,8 +13,11 @@ export interface BackendConfig {
 }
 
 export function getBackendConfig(): BackendConfig {
+  const defaultHome = process.env.VERCEL
+    ? path.join(os.tmpdir(), '.webmaster')
+    : path.join(os.homedir(), '.webmaster');
   const webmasterHome = path.resolve(
-    process.env.WEBMASTER_HOME || path.join(os.homedir(), '.webmaster')
+    process.env.WEBMASTER_HOME || defaultHome
   );
   const databasePath = path.join(webmasterHome, 'data', 'webmaster.db');
   const databaseUrl = process.env.DATABASE_URL || `file:${databasePath}`;

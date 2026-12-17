@@ -55,6 +55,7 @@ const NAV_ITEMS: Array<{ key: PageKey; label: string; icon: React.ComponentType<
 export function App() {
   const [authLoading, setAuthLoading] = useState(true);
   const [initialized, setInitialized] = useState(true);
+  const [cloudMode, setCloudMode] = useState(false);
   const [user, setUser] = useState<AuthUser | null>(null);
 
   const [page, setPage] = useState<PageKey>('overview');
@@ -100,6 +101,7 @@ export function App() {
         const res = await fetch('/api/auth/status', { credentials: 'include' });
         const data = await res.json();
         setInitialized(Boolean(data.initialized));
+        setCloudMode(Boolean(data.cloudMode));
         if (data.authenticated && data.user) {
           setCsrfToken(data.csrfToken || '');
           setUser(data.user);
@@ -161,6 +163,7 @@ export function App() {
     return (
       <AuthGate
         initialized={initialized}
+        cloudMode={cloudMode}
         onAuthenticated={(u) => {
           setInitialized(true);
           setUser(u);
