@@ -1,0 +1,164 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "sqlite"
+  url      = env("DATABASE_URL")
+}
+
+model Project {
+  id                String   @id
+  name              String   @unique
+  path              String   @unique
+  framework         String
+  version           String   @default("1.0.0")
+  packageManager    String?  @map("package_manager")
+  installStatus     String   @default("pending") @map("install_status")
+  runningStatus     String   @default("stopped") @map("running_status")
+  assignedPort      Int?     @map("assigned_port")
+  frontendEntry     String?  @map("frontend_entry")
+  backendEntry      String?  @map("backend_entry")
+  buildCommand      String?  @map("build_command")
+  devCommand        String?  @map("dev_command")
+  prodCommand       String?  @map("prod_command")
+  installCommand    String?  @map("install_command")
+  envFile           String?  @map("env_file")
+  databaseId        String?  @map("database_id")
+  storagePath       String?  @map("storage_path")
+  storageBytes      Int      @default(0) @map("storage_bytes")
+  lastBackupAt      String?  @map("last_backup_at")
+  lastDeploymentAt  String?  @map("last_deployment_at")
+  restartPolicy     String   @default("on-failure") @map("restart_policy")
+  metadataJson      String   @default("{}") @map("metadata_json")
+  createdAt         String   @map("created_at")
+  updatedAt         String   @map("updated_at")
+
+  @@map("projects")
+}
+
+model ManagedDatabase {
+  id            String  @id
+  name          String  @unique
+  engine        String  @default("sqlite")
+  filePath      String? @map("file_path")
+  connectionUri String? @map("connection_uri")
+  projectId     String? @map("project_id")
+  sizeBytes     Int     @default(0) @map("size_bytes")
+  tableCount    Int     @default(0) @map("table_count")
+  status        String  @default("healthy")
+  lastCheckedAt String? @map("last_checked_at")
+  createdAt     String  @map("created_at")
+  updatedAt     String  @map("updated_at")
+
+  @@map("managed_databases")
+}
+
+model ProcessRecord {
+  id            String  @id
+  projectId     String  @unique @map("project_id")
+  pid           Int?
+  port          Int?
+  command       String
+  cwd           String
+  status        String  @default("stopped")
+  restartPolicy String  @default("on-failure") @map("restart_policy")
+  restartCount  Int     @default(0) @map("restart_count")
+  stdoutLog     String? @map("stdout_log")
+  stderrLog     String? @map("stderr_log")
+  startedAt     String? @map("started_at")
+  stoppedAt     String? @map("stopped_at")
+  exitCode      Int?    @map("exit_code")
+
+  @@map("processes")
+}
+
+model Backup {
+  id             String  @id
+  projectId      String? @map("project_id")
+  databaseId     String? @map("database_id")
+  backupType     String  @map("backup_type")
+  archivePath    String  @map("archive_path")
+  manifestSha256 String  @map("manifest_sha256")
+  sizeBytes      Int     @default(0) @map("size_bytes")
+  fileCount      Int     @default(0) @map("file_count")
+  verified       Int     @default(0)
+  notes          String?
+  createdAt      String  @map("created_at")
+
+  @@map("backups")
+}
+
+model Deployment {
+  id              String  @id
+  projectId       String  @map("project_id")
+  adapter         String
+  environment     String  @default("production")
+  status          String
+  buildOutputPath String? @map("build_output_path")
+  targetUrl       String? @map("target_url")
+  artifactPath    String? @map("artifact_path")
+  logPath         String? @map("log_path")
+  errorMessage    String? @map("error_message")
+  createdAt       String  @map("created_at")
+  completedAt     String? @map("completed_at")
+
+  @@map("deployments")
+}
+
+model ActivityLog {
+  id          String  @id
+  level       String  @default("info")
+  category    String
+  action      String
+  message     String
+  projectId   String? @map("project_id")
+  detailsJson String  @default("{}") @map("details_json")
+  createdAt   String  @map("created_at")
+
+  @@map("activity_logs")
+}
+
+model AuditLog {
+  id          String  @id
+  actor       String  @default("cli")
+  action      String
+  targetType  String  @map("target_type")
+  targetId    String? @map("target_id")
+  status      String  @default("success")
+  ipAddress   String? @map("ip_address")
+  detailsJson String  @default("{}") @map("details_json")
+  createdAt   String  @map("created_at")
+
+  @@map("audit_logs")
+}
+
+model User {
+  id           String  @id
+  username     String  @unique
+  passwordHash String  @map("password_hash")
+  role         String  @default("admin")
+  createdAt    String  @map("created_at")
+  lastLoginAt  String? @map("last_login_at")
+
+  @@map("users")
+}
+
+model Session {
+  id        String @id
+  userId    String @map("user_id")
+  tokenHash String @unique @map("token_hash")
+  csrfToken String @map("csrf_token")
+  expiresAt String @map("expires_at")
+  createdAt String @map("created_at")
+
+  @@map("sessions")
+}
+
+model Setting {
+  key       String @id
+  valueJson String @map("value_json")
+  updatedAt String @map("updated_at")
+
+  @@map("settings")
+}

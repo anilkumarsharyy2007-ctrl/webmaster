@@ -1,0 +1,38 @@
+# Dependencies
+node_modules/
+.venv/
+venv/
+
+# Python caches & packaging
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.pytest_cache/
+build/
+dist/
+
+# Frontend & Backend build artifacts
+backend/dist/
+frontend/dist/
+*.tsbuildinfo
+
+# Environment & secrets
+.env
+.env.*
+!.env.example
+
+# Databases & runtime data
+*.db
+*.db-journal
+*.sqlite
+*.sqlite3
+*.log
+
+# Testing reports & outputs
+test-results/
+playwright-report/
+
+# OS metadata
+.DS_Store
+Thumbs.db

@@ -1,0 +1,21 @@
+{
+  "name": "webmaster-cli-platform",
+  "version": "1.0.0",
+  "private": true,
+  "description": "WEBMASTER CLI — Production-Ready Website Management Platform",
+  "scripts": {
+    "install:all": "npm --prefix backend install && npm --prefix frontend install",
+    "build": "npm --prefix backend run build && npm --prefix frontend run build",
+    "dev:backend": "npm --prefix backend run dev",
+    "dev:frontend": "npm --prefix frontend run dev",
+    "start": "node backend/dist/index.js",
+    "test:python": "pytest",
+    "test:backend": "npm --prefix backend test",
+    "test:frontend": "npm --prefix frontend test",
+    "test:e2e": "playwright test",
+    "test": "pytest && npm --prefix backend test && npm --prefix frontend test && playwright test"
+  },
+  "devDependencies": {
+    "@playwright/test": "^1.51.0"
+  }
+}
