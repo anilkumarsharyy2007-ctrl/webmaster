@@ -1,6 +1,6 @@
 import { Router, type NextFunction, type Request, type Response } from 'express';
 import { z } from 'zod';
-import { getPrisma } from '../db';
+import { ensureCloudSchema, getPrisma } from '../db';
 import {
   createUserSession,
   generateId,
@@ -50,7 +50,11 @@ export function createApiRouter(): Router {
   let dbReadyPromise: Promise<unknown> | null = null;
   const ensureDbReady = () => {
     if (!dbReadyPromise) {
-      dbReadyPromise = callEngine('init', {}).catch((err) => {
+      dbReadyPromise = (
+        isVercelCloud
+          ? ensureCloudSchema(getPrisma()).then(() => callEngine('init', {}))
+          : callEngine('init', {})
+      ).catch((err) => {
         dbReadyPromise = null;
         throw err;
       });
@@ -62,19 +66,6 @@ export function createApiRouter(): Router {
   router.get(
     '/health',
     asyncHandler(async (_req, res) => {
-      if (isVercelCloud) {
-        res.json({
-          ok: true,
-          service: 'webmaster-backend',
-          version: '1.0.0',
-          mode: 'vercel-cloud',
-          localEngineAvailable: false,
-          message:
-            'Hosted UI & health endpoint on Vercel. Local Windows drive, database, process, and CLI operations require running `wm dashboard` on Windows.',
-          timestamp: new Date().toISOString(),
-        });
-        return;
-      }
       await ensureDbReady();
       const prisma = getPrisma();
       await prisma.$queryRawUnsafe('SELECT 1');
@@ -82,6 +73,8 @@ export function createApiRouter(): Router {
         ok: true,
         service: 'webmaster-backend',
         version: '1.0.0',
+        mode: isVercelCloud ? 'vercel-cloud' : 'local',
+        localEngineAvailable: !isVercelCloud,
         timestamp: new Date().toISOString(),
       });
     })
@@ -91,19 +84,6 @@ export function createApiRouter(): Router {
   router.get(
     '/auth/status',
     asyncHandler(async (req, res) => {
-      if (isVercelCloud) {
-        res.json({
-          ok: true,
-          initialized: true,
-          authenticated: false,
-          cloudMode: true,
-          user: null,
-          csrfToken: null,
-          message:
-            'Cloud deployment hosts the web interface preview only. Run `wm dashboard` locally on Windows for local management.',
-        });
-        return;
-      }
       await ensureDbReady();
       const prisma = getPrisma();
       const userCount = await prisma.user.count();
@@ -111,27 +91,14 @@ export function createApiRouter(): Router {
       const found = rawToken ? await lookupSession(rawToken) : null;
       res.json({
         ok: true,
-        initialized: userCount > 0,
+        initialized: userCount > 0 || Boolean(found),
         authenticated: Boolean(found),
+        cloudMode: isVercelCloud,
         user: found?.user || null,
         csrfToken: found?.session.csrfToken || null,
       });
     })
   );
-
-  // Guard local-only engine endpoints when running inside Vercel serverless
-  router.use((_req, res, next) => {
-    if (isVercelCloud) {
-      res.status(503).json({
-        ok: false,
-        cloudMode: true,
-        error:
-          'Local Windows management engine is unavailable in Vercel serverless. Run `wm dashboard` on your Windows PC to manage projects, databases, and WEBMASTER DRIVE.',
-      });
-      return;
-    }
-    next();
-  });
 
   router.post(
     '/auth/setup',
@@ -280,6 +247,10 @@ export function createApiRouter(): Router {
     res.setHeader('Connection', 'keep-alive');
     res.flushHeaders();
     res.write(`event: connected\ndata: ${JSON.stringify({ user: req.auth!.user.username })}\n\n`);
+    if (isVercelCloud) {
+      res.end();
+      return;
+    }
     eventBus.addSseClient(res);
   });
 

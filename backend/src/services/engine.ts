@@ -1,5 +1,6 @@
 import { spawn } from 'node:child_process';
 import { getBackendConfig } from '../config';
+import { callCloudEngine } from './cloudEngine';
 import { eventBus } from './events';
 
 export class EngineError extends Error {
@@ -28,6 +29,9 @@ export async function callEngine<T = unknown>(
   params: Record<string, unknown> = {},
   options?: { eventTopic?: string }
 ): Promise<T> {
+  if (process.env.VERCEL) {
+    return callCloudEngine<T>(action, params);
+  }
   const cfg = getBackendConfig();
 
   return new Promise<T>((resolve, reject) => {

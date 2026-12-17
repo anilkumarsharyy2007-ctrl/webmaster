@@ -1,5 +1,57 @@
 import crypto from 'node:crypto';
-import { getPrisma } from '../db';
+import { ensureCloudSchema, getPrisma } from '../db';
+
+function getCloudSigningKey(): string {
+  return (
+    process.env.WEBMASTER_SESSION_SECRET ||
+    crypto
+      .createHash('sha256')
+      .update(`webmaster-vercel-${process.env.VERCEL_PROJECT_ID || process.env.VERCEL_URL || 'local'}`)
+      .digest('hex')
+  );
+}
+
+function signCloudSessionPayload(payload: {
+  id: string;
+  userId: string;
+  username: string;
+  role: string;
+  csrfToken: string;
+  expiresAt: string;
+}): string {
+  const encoded = Buffer.from(JSON.stringify(payload), 'utf8').toString('base64url');
+  const sig = crypto.createHmac('sha256', getCloudSigningKey()).update(encoded).digest('base64url');
+  return `wm2.${encoded}.${sig}`;
+}
+
+function verifyCloudSessionToken(rawToken: string) {
+  if (!rawToken.startsWith('wm2.')) return null;
+  const parts = rawToken.split('.');
+  if (parts.length !== 3) return null;
+  const [, encoded, sig] = parts;
+  const expected = crypto.createHmac('sha256', getCloudSigningKey()).update(encoded).digest('base64url');
+  const sigBuf = Buffer.from(sig);
+  const expBuf = Buffer.from(expected);
+  if (sigBuf.length !== expBuf.length || !crypto.timingSafeEqual(sigBuf, expBuf)) {
+    return null;
+  }
+  try {
+    const data = JSON.parse(Buffer.from(encoded, 'base64url').toString('utf8')) as {
+      id: string;
+      userId: string;
+      username: string;
+      role: string;
+      csrfToken: string;
+      expiresAt: string;
+    };
+    if (!data.expiresAt || new Date(data.expiresAt).getTime() <= Date.now()) {
+      return null;
+    }
+    return data;
+  } catch {
+    return null;
+  }
+}
 
 export function hashPassword(password: string): string {
   const salt = crypto.randomBytes(16).toString('hex');
@@ -35,15 +87,33 @@ export async function createUserSession(userId: string): Promise<{
   expiresAt: string;
 }> {
   const prisma = getPrisma();
-  const rawToken = crypto.randomBytes(32).toString('hex');
+  const sessionId = generateId('ses');
   const csrfToken = crypto.randomBytes(24).toString('hex');
-  const tokenHash = sha256Hex(rawToken);
   const now = new Date();
   const expires = new Date(now.getTime() + 24 * 60 * 60 * 1000).toISOString();
 
+  let rawToken = crypto.randomBytes(32).toString('hex');
+  if (process.env.VERCEL) {
+    const user = await prisma.user.findUnique({
+      where: { id: userId },
+      select: { username: true, role: true },
+    });
+    if (user) {
+      rawToken = signCloudSessionPayload({
+        id: sessionId,
+        userId,
+        username: user.username,
+        role: user.role,
+        csrfToken,
+        expiresAt: expires,
+      });
+    }
+  }
+
+  const tokenHash = sha256Hex(rawToken);
   await prisma.session.create({
     data: {
-      id: generateId('ses'),
+      id: sessionId,
       userId,
       tokenHash,
       csrfToken,
@@ -58,19 +128,49 @@ export async function createUserSession(userId: string): Promise<{
 export async function lookupSession(rawToken: string) {
   if (!rawToken) return null;
   const prisma = getPrisma();
+  if (process.env.VERCEL) {
+    await ensureCloudSchema(prisma);
+  }
   const tokenHash = sha256Hex(rawToken);
   const session = await prisma.session.findUnique({ where: { tokenHash } });
-  if (!session) return null;
-  if (new Date(session.expiresAt).getTime() <= Date.now()) {
-    await prisma.session.delete({ where: { id: session.id } }).catch(() => {});
-    return null;
+  if (session) {
+    if (new Date(session.expiresAt).getTime() <= Date.now()) {
+      await prisma.session.delete({ where: { id: session.id } }).catch(() => {});
+      return null;
+    }
+    const user = await prisma.user.findUnique({
+      where: { id: session.userId },
+      select: { id: true, username: true, role: true, createdAt: true, lastLoginAt: true },
+    });
+    if (user) {
+      return { session, user };
+    }
   }
-  const user = await prisma.user.findUnique({
-    where: { id: session.userId },
-    select: { id: true, username: true, role: true, createdAt: true, lastLoginAt: true },
-  });
-  if (!user) return null;
-  return { session, user };
+
+  if (process.env.VERCEL) {
+    const verified = verifyCloudSessionToken(rawToken);
+    if (verified) {
+      return {
+        session: {
+          id: verified.id,
+          userId: verified.userId,
+          tokenHash,
+          csrfToken: verified.csrfToken,
+          expiresAt: verified.expiresAt,
+          createdAt: new Date().toISOString(),
+        },
+        user: {
+          id: verified.userId,
+          username: verified.username,
+          role: verified.role,
+          createdAt: new Date().toISOString(),
+          lastLoginAt: new Date().toISOString(),
+        },
+      };
+    }
+  }
+
+  return null;
 }
 
 export async function revokeSession(rawToken: string): Promise<void> {
@@ -90,6 +190,9 @@ export async function recordBackendAudit(params: {
   details?: Record<string, unknown>;
 }): Promise<void> {
   const prisma = getPrisma();
+  if (process.env.VERCEL) {
+    await ensureCloudSchema(prisma);
+  }
   await prisma.auditLog.create({
     data: {
       id: generateId('aud'),

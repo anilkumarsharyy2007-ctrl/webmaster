@@ -68,7 +68,7 @@ export function AuthGate({
 
         {cloudMode && (
           <div className="mb-4 text-xs text-amber-200 bg-amber-500/10 border border-amber-500/30 rounded-xl px-3 py-2.5 leading-relaxed">
-            <strong>Vercel Cloud UI Preview:</strong> <code>/api/health</code> and the web interface are online. Local Windows websites, SQLite databases, processes, and <strong>WEBMASTER DRIVE</strong> run locally via <code>wm dashboard</code>.
+            <strong>Vercel Cloud Workspace Active:</strong> Sign up or log in to access the full 13-page WEBMASTER web platform (backed by ephemeral <code>/tmp</code> Linux storage). Windows <code>W:\</code> WinFsp &amp; Desktop Junctions require running <code>wm dashboard</code> locally.
           </div>
         )}
 

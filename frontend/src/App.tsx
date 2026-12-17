@@ -116,6 +116,11 @@ export function App() {
     if (!user) return;
     void refreshData();
     const timer = setInterval(() => void refreshData(), 5000);
+    if (cloudMode) {
+      return () => {
+        clearInterval(timer);
+      };
+    }
 
     // Subscribe to real-time Server-Sent Events
     const es = new EventSource('/api/events');
@@ -139,7 +144,7 @@ export function App() {
       clearInterval(timer);
       es.close();
     };
-  }, [user, refreshData]);
+  }, [user, cloudMode, refreshData]);
 
   const handleLogout = async () => {
     try {
