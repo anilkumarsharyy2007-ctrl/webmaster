@@ -204,23 +204,38 @@ def atomic_write_bytes(target: Path, data: bytes) -> None:
         raise
 
 
+_SCAN_CACHE: dict[str, tuple[float, Any]] = {}
+
+
+def _invalidate_drive_scan_cache() -> None:
+    _SCAN_CACHE.clear()
+
+
 def compute_user_used_bytes(root: Path) -> int:
     """Compute actual bytes used by user files in WEBMASTER DRIVE (excluding internal backups/recycle)."""
-    total = 0
     if not root.exists():
         return 0
-    for dirpath, dirnames, filenames in os.walk(root, followlinks=False):
-        dirnames[:] = [d for d in dirnames if d not in _INTERNAL_DRIVE_DIRS and not (Path(dirpath) / d).is_symlink()]
-        for fname in filenames:
-            if fname.startswith(".wm_tmp_"):
-                continue
-            fp = Path(dirpath) / fname
-            if fp.is_symlink():
-                continue
-            try:
-                total += fp.stat(follow_symlinks=False).st_size
-            except OSError:
-                continue
+    total = 0
+    stack = [str(root)]
+    while stack:
+        cur = stack.pop()
+        try:
+            with os.scandir(cur) as it:
+                for entry in it:
+                    name = entry.name
+                    if name in _INTERNAL_DRIVE_DIRS or name.startswith(".wm_tmp_"):
+                        continue
+                    try:
+                        if entry.is_symlink():
+                            continue
+                        if entry.is_dir(follow_symlinks=False):
+                            stack.append(entry.path)
+                        else:
+                            total += entry.stat(follow_symlinks=False).st_size
+                    except OSError:
+                        continue
+        except OSError:
+            continue
     return total
 
 
@@ -278,9 +293,13 @@ def allocate_drive_storage(
 
     probe = _existing_probe_dir(dest)
     usage = shutil.disk_usage(probe)
-    current_used = compute_user_used_bytes(dest) if dest.exists() else 0
     required_bytes = int(target_gb * (1024**3))
-    effective_available = usage.free + current_used
+    if usage.free >= required_bytes:
+        current_used = 0
+        effective_available = usage.free
+    else:
+        current_used = compute_user_used_bytes(dest) if dest.exists() else 0
+        effective_available = usage.free + current_used
 
     if effective_available < required_bytes:
         alternatives = [
@@ -327,6 +346,7 @@ def allocate_drive_storage(
     cfg.allocated_verified = True
     cfg.allocated_bytes = required_bytes
     save_drive_config(cfg, home_dir)
+    _invalidate_drive_scan_cache()
 
     record_drive_operation(
         "allocate",
@@ -348,25 +368,44 @@ def allocate_drive_storage(
 
 def _safe_walk_drive(root: Path, compute_hashes: bool = False) -> list[dict[str, Any]]:
     """Walk `root` skipping internal metadata folders, temp files, and symlinks."""
-    items: list[dict[str, Any]] = []
     if not root.exists():
-        return items
-    for dirpath, dirnames, filenames in os.walk(root, followlinks=False):
-        kept_dirs: list[str] = []
-        for d in sorted(dirnames):
-            if d in _INTERNAL_DRIVE_DIRS:
+        return []
+    import time
+
+    root_str = str(root)
+    cache_key = f"walk::{root_str}"
+    if not compute_hashes:
+        cached = _SCAN_CACHE.get(cache_key)
+        if cached and (time.monotonic() - cached[0]) < 5.0:
+            return cached[1]
+
+    items: list[dict[str, Any]] = []
+    stack = [root_str]
+    while stack:
+        cur = stack.pop()
+        try:
+            with os.scandir(cur) as it:
+                dir_entries = sorted(it, key=lambda e: e.name)
+        except OSError:
+            continue
+        for entry in dir_entries:
+            name = entry.name
+            if name in _INTERNAL_DRIVE_DIRS or name.startswith(".wm_tmp_"):
                 continue
-            full_d = Path(dirpath) / d
-            if full_d.is_symlink():
-                continue
-            kept_dirs.append(d)
             try:
-                st = full_d.stat(follow_symlinks=False)
-                rel = str(full_d.relative_to(root)).replace("\\", "/")
+                if entry.is_symlink():
+                    continue
+                is_dir = entry.is_dir(follow_symlinks=False)
+                st = entry.stat(follow_symlinks=False)
+            except OSError:
+                continue
+            rel = os.path.relpath(entry.path, root_str).replace("\\", "/")
+            if is_dir:
+                stack.append(entry.path)
                 items.append(
                     {
                         "relative_path": rel,
-                        "name": d,
+                        "name": name,
                         "is_dir": True,
                         "size_bytes": 0,
                         "sha256": None,
@@ -374,32 +413,20 @@ def _safe_walk_drive(root: Path, compute_hashes: bool = False) -> list[dict[str,
                         "category": "folder",
                     }
                 )
-            except OSError:
-                continue
-        dirnames[:] = kept_dirs
-
-        for fname in sorted(filenames):
-            if fname.startswith(".wm_tmp_"):
-                continue
-            full_f = Path(dirpath) / fname
-            if full_f.is_symlink():
-                continue
-            try:
-                st = full_f.stat(follow_symlinks=False)
-                rel = str(full_f.relative_to(root)).replace("\\", "/")
+            else:
                 items.append(
                     {
                         "relative_path": rel,
-                        "name": fname,
+                        "name": name,
                         "is_dir": False,
                         "size_bytes": st.st_size,
-                        "sha256": sha256_file(full_f) if compute_hashes else None,
+                        "sha256": sha256_file(Path(entry.path)) if compute_hashes else None,
                         "mtime_ns": st.st_mtime_ns,
-                        "category": classify_category(fname),
+                        "category": classify_category(name),
                     }
                 )
-            except OSError:
-                continue
+    if not compute_hashes:
+        _SCAN_CACHE[cache_key] = (time.monotonic(), items)
     return items
 
 
@@ -468,6 +495,9 @@ def list_drive_entries(
         if not target.exists() or not target.is_dir():
             raise FileNotFoundError(f"Drive folder not found: {rel_path or '/'}")
         with os.scandir(target) as it:
+            import time
+
+            root_str = str(root)
             for entry in it:
                 if entry.name in _INTERNAL_DRIVE_DIRS or entry.name.startswith(".wm_tmp_") or entry.is_symlink():
                     continue
@@ -476,8 +506,17 @@ def list_drive_entries(
                 except OSError:
                     continue
                 is_dir = entry.is_dir(follow_symlinks=False)
-                rel = str(Path(entry.path).resolve().relative_to(root)).replace("\\", "/")
-                size_val = compute_user_used_bytes(Path(entry.path)) if is_dir else st.st_size
+                rel = os.path.relpath(entry.path, root_str).replace("\\", "/")
+                if is_dir:
+                    dkey = f"dirsize::{entry.path}"
+                    cached_sz = _SCAN_CACHE.get(dkey)
+                    if cached_sz and (time.monotonic() - cached_sz[0]) < 5.0:
+                        size_val = cached_sz[1]
+                    else:
+                        size_val = compute_user_used_bytes(Path(entry.path))
+                        _SCAN_CACHE[dkey] = (time.monotonic(), size_val)
+                else:
+                    size_val = st.st_size
                 entries.append(
                     {
                         "name": entry.name,
@@ -514,6 +553,7 @@ def create_drive_folder(rel_path: str, home_dir: Path | None = None) -> dict[str
     if target.exists():
         raise FileExistsError(f"Folder already exists: {rel_path}")
     target.mkdir(parents=True, exist_ok=False)
+    _invalidate_drive_scan_cache()
     rel = str(target.relative_to(root)).replace("\\", "/")
     record_drive_operation("mkdir", dest_path=rel, home_dir=home_dir)
     return {"created": True, "relative_path": rel}
@@ -544,6 +584,7 @@ def upload_drive_file(
     enforce_write_quota(len(raw_bytes), replacing_bytes=existing_size, home_dir=home_dir)
 
     atomic_write_bytes(target, raw_bytes)
+    _invalidate_drive_scan_cache()
     rel = str(target.relative_to(root)).replace("\\", "/")
     record_drive_operation("upload", dest_path=rel, details={"size_bytes": len(raw_bytes)}, home_dir=home_dir)
     return get_drive_entry_properties(rel, home_dir=home_dir)
@@ -615,6 +656,7 @@ def rename_drive_entry(rel_path: str, new_name: str, home_dir: Path | None = Non
     if dst.exists():
         raise FileExistsError(f"Destination already exists: {dst.name}")
     src.rename(dst)
+    _invalidate_drive_scan_cache()
     new_rel = str(dst.relative_to(root)).replace("\\", "/")
     record_drive_operation("rename", source_path=rel_path, dest_path=new_rel, home_dir=home_dir)
     return get_drive_entry_properties(new_rel, home_dir=home_dir)
@@ -650,6 +692,7 @@ def copy_drive_entries(
         new_rel = str(dst.relative_to(root)).replace("\\", "/")
         record_drive_operation("copy", source_path=rel, dest_path=new_rel, home_dir=home_dir)
         results.append(get_drive_entry_properties(new_rel, home_dir=home_dir))
+    _invalidate_drive_scan_cache()
     return results
 
 
@@ -677,6 +720,7 @@ def move_drive_entries(
         new_rel = str(dst.relative_to(root)).replace("\\", "/")
         record_drive_operation("move", source_path=rel, dest_path=new_rel, home_dir=home_dir)
         results.append(get_drive_entry_properties(new_rel, home_dir=home_dir))
+    _invalidate_drive_scan_cache()
     return results
 
 
@@ -718,6 +762,7 @@ def delete_drive_entries(
             shutil.move(str(target), str(trash_dest))
         deleted.append(rel)
         record_drive_operation("delete", source_path=rel, details={"permanent": permanent}, home_dir=home_dir)
+    _invalidate_drive_scan_cache()
 
     return {"deleted": deleted, "permanent": permanent}
 
@@ -831,6 +876,7 @@ def restore_drive_backup(
         dest.mkdir(parents=True, exist_ok=True)
         shutil.copytree(stage, dest, dirs_exist_ok=True)
 
+    _invalidate_drive_scan_cache()
     record_drive_operation("restore", source_path=str(archive), dest_path=str(dest), home_dir=home_dir)
     return {"restored": True, "backup_id": backup_id, "target_path": str(dest)}
 

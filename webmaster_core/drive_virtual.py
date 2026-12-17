@@ -40,22 +40,23 @@ def _normalize_drive_letter(letter: str) -> str:
 def list_subst_mappings() -> dict[str, str]:
     if platform.system() != "Windows":
         return {}
-    subst_exe = shutil.which("subst")
-    if not subst_exe:
-        return {}
-    proc = subprocess.run(
-        [subst_exe],
-        stdin=subprocess.DEVNULL,
-        capture_output=True,
-        text=True,
-        timeout=3,
-        check=False,
-    )
+    import ctypes
+
     mappings: dict[str, str] = {}
-    for line in (proc.stdout or "").splitlines():
-        if "\\: => " in line:
-            left, right = line.split("\\: => ", 1)
-            mappings[left.strip().upper()] = right.strip()
+    kernel32 = ctypes.windll.kernel32
+    bitmask = kernel32.GetLogicalDrives()
+    buf = ctypes.create_unicode_buffer(1024)
+    for idx in range(26):
+        if not (bitmask & (1 << idx)):
+            continue
+        letter = f"{chr(ord('A') + idx)}:"
+        if kernel32.QueryDosDeviceW(letter, buf, 1024) > 0:
+            raw = buf.value
+            if raw.startswith("\\??\\"):
+                target = raw[4:]
+                if target.startswith("UNC\\"):
+                    target = "\\\\" + target[4:]
+                mappings[letter] = target
     return mappings
 
 
