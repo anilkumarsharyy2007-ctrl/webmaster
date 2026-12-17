@@ -77,7 +77,7 @@ test('completes first-run setup, registers project, installs, starts/stops, crea
   await page.getByPlaceholder('C:\\Projects\\my-web-app').fill(siteDest);
   await page.getByRole('button', { name: /Create & Register/i }).click();
 
-  await expect(page.getByText('e2e-site')).toBeVisible({ timeout: 15000 });
+  await expect(page.getByRole('heading', { name: 'e2e-site' })).toBeVisible({ timeout: 15000 });
 
   // Start and stop the website from the UI
   await page.getByRole('button', { name: 'Start', exact: true }).first().click();
@@ -91,7 +91,7 @@ test('completes first-run setup, registers project, installs, starts/stops, crea
   await page.getByRole('button', { name: /Create \/ Register DB/i }).click();
   await page.getByPlaceholder('site_production_db').fill('e2e_db');
   await page.getByRole('button', { name: 'Save', exact: true }).click();
-  await expect(page.getByText('e2e_db')).toBeVisible({ timeout: 15000 });
+  await expect(page.getByText('e2e_db').first()).toBeVisible({ timeout: 15000 });
 
   // Navigate to Backups and create a real verified backup
   await page.getByRole('button', { name: 'Backups', exact: true }).click();
